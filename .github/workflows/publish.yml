@@ -1,0 +1,370 @@
+# Publishes what is missing, on every push to main and weekly, so a failed
+# run retries and `generated` stays within a week.
+#
+# The plan job lists the entries whose commit isn't released yet. Each of
+# those builds in a job of its own, on a fresh runner, with no secret; it
+# runs the plugin's code and uploads only its own `build-<id>` artifact.
+# The publish job holds the signing key in the protected `publish`
+# environment and runs no plugin code: it takes each entry's own files
+# from that entry's artifact, checks each archive against its record,
+# makes the releases, signs index.json and deploys it to Pages. No job
+# uses a cache, which a build job could write; the build and publish jobs
+# take wisp-plugin and the records from the plan job, checked against the
+# sha256 it gives as an output.
+name: Publish
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      history_only:
+        description: Apply urgent withdrawals to published records without waiting for new builds
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: vars.STORE_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      tools: ${{ steps.tools.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify and install the pinned Store CLI
+        run: bash .github/install-kit.sh
+
+      - name: Download every published record
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools/records"
+          # All history, including unchanged providers. Never fetch plugin
+          # archives or execute any of their code in this job.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/releases.txt"
+          while read -r tag; do
+            gh release download "$tag" --pattern "$tag.json" --dir "$RUNNER_TEMP/tools/records"
+          done < "$RUNNER_TEMP/releases.txt"
+
+      # An entry whose commit and path some record already has is released,
+      # and `index build` would build nothing for it, so it gets no job.
+      # A run builds at most 256 entries, GitHub's limit for one matrix;
+      # the next run builds the rest.
+      - name: Plan the builds
+        id: plan
+        env:
+          HISTORY_ONLY: ${{ inputs.history_only }}
+        run: |
+          if [ "$HISTORY_ONLY" = true ]; then
+            echo 'build=[]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          build=$(python3 -I - "$RUNNER_TEMP/tools/records" <<'EOF'
+          import json, pathlib, re, sys, tomllib
+          released = set()
+          for file in pathlib.Path(sys.argv[1]).glob("*.json"):
+              record = json.loads(file.read_text())
+              released.add((record.get("id"), record.get("commit"), record.get("path")))
+          build = []
+          for file in sorted(pathlib.Path("plugins").glob("*.toml")):
+              id = file.stem
+              entry = tomllib.loads(file.read_text())
+              if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", id):
+                  print(f"::warning file={file}::{id} isn't a valid id, so it isn't built.", file=sys.stderr)
+              elif "removed" not in entry and (id, entry.get("commit"), entry.get("path")) not in released:
+                  build.append(id)
+          if len(build) > 256:
+              print(f"::warning::{len(build)} entries need a build; this run builds the first 256.", file=sys.stderr)
+          print(json.dumps(build[:256], separators=(",", ":")))
+          EOF
+          )
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      # wisp-plugin and the records, for the build and publish jobs, which
+      # check the archive against this sha256 before using it.
+      - name: Pack the tools
+        id: tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools/bin"
+          tar -cf "$RUNNER_TEMP/tools.tar" -C "$RUNNER_TEMP/tools" bin records
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/tools.tar" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tools
+          path: ${{ runner.temp }}/tools.tar
+          retention-days: 1
+
+  # The plugin's own code runs here, on a runner of its own, with no token
+  # in its environment. It uploads only its own `build-<id>` artifact.
+  build:
+    name: Build ${{ matrix.id }}
+    needs: plan
+    if: needs.plan.outputs.build != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.plan.outputs.build) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # RUSTUP_TOOLCHAIN, which `index build` sets from the pinned Wisp,
+      # skips the toolchain file's targets, so the channel and
+      # wasm32-wasip2 are installed here.
+      - name: Install the pinned Wisp's toolchain
+        run: |
+          channel=$(jq -er '.toolchain | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' wisp-kit.json)
+          rustup toolchain install "$channel" --profile minimal --target wasm32-wasip2
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tools
+          path: ${{ runner.temp }}
+      - name: Unpack the plan job's tools
+        env:
+          SHA256: ${{ needs.plan.outputs.tools }}
+        run: |
+          echo "$SHA256  $RUNNER_TEMP/tools.tar" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/tools"
+          tar -xf "$RUNNER_TEMP/tools.tar" -C "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: index build
+        env:
+          ID: ${{ matrix.id }}
+        run: |
+          # Private compiler cache for this runner and CLI. Never restore
+          # tools or sources that another plugin could have written.
+          unset TREE_SITTER_WASI_SDK_PATH TREE_SITTER_BINARYEN_PATH
+          version=$(tree-sitter --version | cut -d ' ' -f 2)
+          XDG_CACHE_HOME=$(mktemp -d "$RUNNER_TEMP/tree-sitter-$version.XXXXXXXX")
+          export XDG_CACHE_HOME
+          mkdir -p out
+          if ! wisp-plugin index build --index . --id "$ID" --published "$RUNNER_TEMP/tools/records" \
+            --wisp wisp-kit.json --work "$RUNNER_TEMP/work" --out out; then
+            echo "::error file=plugins/$ID.toml::index build failed for $ID"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.id }}
+          path: out/
+          retention-days: 7
+
+  publish:
+    needs: [plan, build]
+    # Publish what did build, and sign afresh, even when one build failed.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: publish
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tools
+          path: ${{ runner.temp }}
+      - name: Unpack the plan job's tools
+        env:
+          SHA256: ${{ needs.plan.outputs.tools }}
+        run: |
+          echo "$SHA256  $RUNNER_TEMP/tools.tar" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/tools"
+          tar -xf "$RUNNER_TEMP/tools.tar" -C "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          test ! -e records
+          cp -R "$RUNNER_TEMP/tools/records" records
+
+      # Each artifact lands in a folder of its own, `built/build-<id>`.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.build != '[]'
+        with:
+          pattern: build-*
+          path: ${{ runner.temp }}/built
+
+      # Only the artifact of a build job that succeeded is used, and from
+      # it only that entry's new record and archive, as its `build.json`
+      # names them. The release notes are written here, from those. A
+      # build job that another took the artifact name from fails its
+      # upload, so it isn't used. The jobs are found by their name,
+      # `Build <id>`, which the build job sets.
+      - name: Take the new builds and write their release notes
+        id: take
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          failed=0
+          mkdir new
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "success") | .name' > "$RUNNER_TEMP/succeeded.txt"
+          mapfile -t ids < <(jq -r '.[]' <<<"$BUILD")
+          for id in "${ids[@]}"; do
+            src="$RUNNER_TEMP/built/build-$id"
+            if ! grep -qxF "Build $id" "$RUNNER_TEMP/succeeded.txt"; then
+              echo "$id didn't build; the next run tries again."
+              continue
+            fi
+            # A new version, not one `build` found already published.
+            tag=$(jq -r --arg id "$id" '
+              select(.id == $id and .ok and (.already_published | not)
+                and (.version | type) == "string"
+                and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.+-]+)?$"))
+                and .record == "\($id)-\(.version).json" and .archive == "\($id)-\(.version).wisp")
+              | "\($id)-\(.version)"' "$src/$id.build.json" 2>/dev/null) || tag=""
+            if [ -z "$tag" ]; then
+              if ! jq -e --arg id "$id" '.id == $id and .ok and .already_published' \
+                "$src/$id.build.json" > /dev/null 2>&1; then
+                echo "::error file=plugins/$id.toml::build-$id doesn't hold a build of $id that \`index build\` would write."
+                failed=1
+              fi
+              continue
+            fi
+            if [ ! -f "$src/$tag.wisp" ] || ! jq -e --arg tag "$tag" '"\(.id)-\(.version)" == $tag' \
+              "$src/$tag.json" > /dev/null 2>&1; then
+              echo "::error file=plugins/$id.toml::build-$id lacks $tag.wisp, or $tag.json isn't its record."
+              failed=1
+              continue
+            fi
+            if [ -e "records/$tag.json" ]; then
+              echo "$tag is already released; the new build is ignored."
+              continue
+            fi
+            cp "$src/$id.build.json" "$src/$tag.json" "$src/$tag.wisp" new/
+          done
+          # Each review sees every submitted version. Keep summaries
+          # until the last report, then publish only records and archives.
+          for summary in new/*.build.json; do
+            [ -e "$summary" ] || continue
+            id=$(basename "$summary" .build.json)
+            tag="$id-$(jq -r .version "$summary")"
+            wisp-plugin index report --index . --id "$id" --built new --published records \
+              --out "$RUNNER_TEMP/notes"
+            cp "$RUNNER_TEMP/notes/$id.report.md" "new/$tag.report.md"
+          done
+          rm -f new/*.build.json
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+
+      - id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      # A publish-only retry can reuse an old plan even at the same
+      # main SHA. Never give a partial release history a new timestamp.
+      - name: Check the reviewed revision and release history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          test "$main_sha" = "$GITHUB_SHA"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name' | LC_ALL=C sort > "$RUNNER_TEMP/current"
+          for record in records/*.json; do
+            [ -f "$record" ] || continue
+            basename "$record" .json
+          done | LC_ALL=C sort > "$RUNNER_TEMP/planned"
+          if ! cmp -s "$RUNNER_TEMP/current" "$RUNNER_TEMP/planned"; then
+            echo "::error::Release history changed. Start Publish again with a fresh plan."
+            exit 1
+          fi
+
+      # Keep published history separate. Each fresh record requires an
+      # archive with the same digest, manifest and native query files.
+      # Recheck the pair before signing and before making any release.
+      - name: index assemble, signed
+        env:
+          STORE_SIGNING_KEY: ${{ secrets.STORE_SIGNING_KEY }}
+          PAGES_BASE: ${{ steps.pages.outputs.base_url }}
+        run: |
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/store.key"' EXIT
+          printf '%s\n' "$STORE_SIGNING_KEY" > "$RUNNER_TEMP/store.key"
+          unset STORE_SIGNING_KEY
+          wisp-plugin index assemble --index . --records records --new new --wisp wisp-kit.json \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/{tag}" \
+            --production "${PAGES_BASE%/}/v1/" \
+            --key "$RUNNER_TEMP/store.key" --out site/v1
+          rm -f "$RUNNER_TEMP/store.key"
+          # The new signature must check with a key the pinned Wisp
+          # trusts, so a wrong key in the environment stops here, before
+          # any release or deploy.
+          wisp-plugin index verify --index site/v1/index.json
+          wisp-plugin index scan --index site/v1/index.json >> "$GITHUB_STEP_SUMMARY"
+
+      # One release per new version: tag `<id>-<version>`, the report as
+      # its body, the archive and its record as assets.
+      - name: Create the releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for record in new/*.json; do
+            [ -e "$record" ] || continue
+            tag=$(basename "$record" .json)
+            notes=(--notes "$tag")
+            [ -s "new/$tag.report.md" ] && notes=(--notes-file "new/$tag.report.md")
+            gh release create "$tag" "new/$tag.wisp" "new/$tag.json" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" "${notes[@]}"
+          done
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Check the published index and signature
+        env:
+          PAGES_BASE: ${{ steps.pages.outputs.base_url }}
+        run: |
+          live=$(mktemp -d)
+          # Pages may still serve the previous pair during propagation.
+          for attempt in {1..12}; do
+            if curl --proto '=https' --fail --silent --show-error --max-time 30 \
+                 "${PAGES_BASE%/}/v1/index.json" -o "$live/index.json" &&
+               curl --proto '=https' --fail --silent --show-error --max-time 30 \
+                 "${PAGES_BASE%/}/v1/index.json.sig" -o "$live/index.json.sig" &&
+               cmp -s site/v1/index.json "$live/index.json" &&
+               cmp -s site/v1/index.json.sig "$live/index.json.sig"; then
+              wisp-plugin index verify --index "$live/index.json"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Pages did not serve the signed catalog from this run"
+          exit 1
+
+      - name: Fail when a build's artifact was refused
+        if: steps.take.outputs.failed == '1'
+        run: exit 1

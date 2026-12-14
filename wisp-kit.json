@@ -1,0 +1,17 @@
+{
+  "commit": "4ac71687d557dd83e658cfaa107cf3157d560255",
+  "toolchain": "1.100.0",
+  "tree_sitter": "0.27.2",
+  "packs": [
+    "catppuccin",
+    "high-contrast",
+    "intellij-idea",
+    "material",
+    "solarized",
+    "tokyo",
+    "vscode",
+    "wisp-debug-adapters",
+    "wisp-language-servers"
+  ],
+  "sha256": "d7c5fd8ab2cc7a32c334b72307dd2a7c74c32200d1a367ef4d63ceb4709ccd93"
+}

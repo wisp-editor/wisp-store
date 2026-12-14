@@ -1,0 +1,333 @@
+# Checks a pull request: the entries it changes, then a build of each
+# changed plugin in its own job, then the report. The build jobs run the
+# plugins' code, so no job here holds a secret or more than a read-only
+# token, and report.yml posts what the report job writes.
+#
+# Each plugin builds on a fresh runner of its own, so one plugin's build
+# can't touch another's files, the report or wisp-plugin. The check and
+# report jobs run no plugin code and use no cache, which a build job
+# could write; the build and report jobs take wisp-plugin and the records
+# from the check job, checked against the sha256 it gives as an output.
+name: Check
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  # An owner's approval can satisfy the owner check.
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      check: ${{ steps.check.outcome }}
+      build: ${{ steps.plan.outputs.build }}
+      tools: ${{ steps.tools.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify and install the pinned Store CLI
+        run: bash .github/install-kit.sh
+
+      # The approvals, read with the read-only token, for the owner check.
+      - name: Read the approvals
+        id: reviews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews" --paginate \
+            --jq '[.[] | select(.state == "APPROVED") | .user.login] | unique | join(",")')
+          echo "reviewers=$reviewers" >> "$GITHUB_OUTPUT"
+
+      - name: index check
+        id: check
+        continue-on-error: true
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          REVIEWERS: ${{ steps.reviews.outputs.reviewers }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          mkdir -p out
+          wisp-plugin index check --index . --base "$BASE" --wisp wisp-kit.json \
+            --author "$AUTHOR" --reviewers "$REVIEWERS" --labels "$LABELS" \
+            --out out/check.json
+
+      - name: Download the published records
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools/records"
+          # All history, including unchanged providers. Never fetch plugin
+          # archives or execute any of their code in this job.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name' > "$RUNNER_TEMP/releases.txt"
+          while read -r tag; do
+            gh release download "$tag" --pattern "$tag.json" --dir "$RUNNER_TEMP/tools/records"
+          done < "$RUNNER_TEMP/releases.txt"
+
+      # One build job per changed entry with a valid id that isn't removed.
+      # A removed entry has nothing to build, as in publish.yml; its report
+      # still says it is removed, from the entry.
+      - name: Plan the builds
+        id: plan
+        run: |
+          build=$(jq -r '.entries[] | select(.change != "deleted") | .id' out/check.json \
+            | while read -r id; do
+                if [[ "$id" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] && [ -f "plugins/$id.toml" ] \
+                  && ! grep -q '^\[removed\]' "plugins/$id.toml"; then
+                  echo "$id"
+                fi
+              done | jq -R -s -c 'split("\n") | map(select(. != ""))')
+          if [ "$(jq length <<<"$build")" -gt 256 ]; then
+            echo "::error::This pull request changes more than 256 entries, one build job each; split it."
+            exit 1
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      # wisp-plugin, the records and check.json, for the build and report
+      # jobs, which check the archive against this sha256 before using it.
+      - name: Pack the tools
+        id: tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools/bin"
+          cp out/check.json "$RUNNER_TEMP/tools/"
+          tar -cf "$RUNNER_TEMP/tools.tar" -C "$RUNNER_TEMP/tools" bin records check.json
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/tools.tar" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tools
+          path: ${{ runner.temp }}/tools.tar
+          retention-days: 1
+
+  # The plugin's own code runs here, on a runner of its own, with no token
+  # in its environment. It uploads only its own `build-<id>` artifact.
+  build:
+    name: Build ${{ matrix.id }}
+    needs: check
+    if: needs.check.outputs.build != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.check.outputs.build) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # RUSTUP_TOOLCHAIN, which `index build` sets from the pinned Wisp,
+      # skips the toolchain file's targets, so the channel and
+      # wasm32-wasip2 are installed here.
+      - name: Install the pinned Wisp's toolchain
+        run: |
+          channel=$(jq -er '.toolchain | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' wisp-kit.json)
+          rustup toolchain install "$channel" --profile minimal --target wasm32-wasip2
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tools
+          path: ${{ runner.temp }}
+      - name: Unpack the check job's tools
+        env:
+          SHA256: ${{ needs.check.outputs.tools }}
+        run: |
+          echo "$SHA256  $RUNNER_TEMP/tools.tar" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/tools"
+          tar -xf "$RUNNER_TEMP/tools.tar" -C "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: index build
+        id: build
+        continue-on-error: true
+        env:
+          ID: ${{ matrix.id }}
+        run: |
+          # Private compiler cache for this runner and CLI. Never restore
+          # tools or sources that another plugin could have written.
+          unset TREE_SITTER_WASI_SDK_PATH TREE_SITTER_BINARYEN_PATH
+          version=$(tree-sitter --version | cut -d ' ' -f 2)
+          XDG_CACHE_HOME=$(mktemp -d "$RUNNER_TEMP/tree-sitter-$version.XXXXXXXX")
+          export XDG_CACHE_HOME
+          mkdir -p out
+          wisp-plugin index build --index . --id "$ID" --published "$RUNNER_TEMP/tools/records" \
+            --wisp wisp-kit.json --work "$RUNNER_TEMP/work" --out out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: build-${{ matrix.id }}
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Fail when the build failed
+        if: steps.build.outcome == 'failure'
+        run: exit 1
+
+  # Runs no plugin code. From each `build-<id>` artifact it takes only that
+  # entry's own files, as `build.json` names them, then writes the report.
+  report:
+    name: Report
+    needs: [check, build]
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tools
+          path: ${{ runner.temp }}
+      - name: Unpack the check job's tools
+        env:
+          SHA256: ${{ needs.check.outputs.tools }}
+        run: |
+          echo "$SHA256  $RUNNER_TEMP/tools.tar" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/tools"
+          tar -xf "$RUNNER_TEMP/tools.tar" -C "$RUNNER_TEMP/tools"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      # Each artifact lands in a folder of its own, `built/build-<id>`.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.check.outputs.build != '[]'
+        with:
+          pattern: build-*
+          path: ${{ runner.temp }}/built
+
+      - name: index report
+        id: report
+        env:
+          BUILD: ${{ needs.check.outputs.build }}
+        run: |
+          tools="$RUNNER_TEMP/tools"
+          failed=0
+          built="$RUNNER_TEMP/proposal"
+          mkdir -p out "$built"
+          : > out/report.md
+          : > out/labels.txt
+          # Copies an entry's `build.json` and the record and archive it
+          # names into <folder>, if they are that entry's own. If not, it
+          # sets `why` and fails.
+          take() { # <id> <folder>
+            local id=$1 dst=$2 src="$RUNNER_TEMP/built/build-$1" file
+            mkdir -p "$dst"
+            if [ ! -f "$src/$id.build.json" ]; then
+              why="the build job uploaded no \`$id.build.json\` in \`build-$id\`"
+              return 1
+            fi
+            if ! jq -e --arg id "$id" '
+                .id == $id and (.version as $v | (.record // "") as $r | (.archive // "") as $a
+                  | ($r == "" and $a == "")
+                    or (($v | type) == "string"
+                      and ($v | test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.+-]+)?$"))
+                      and ($r == "" or $r == "\($id)-\($v).json")
+                      and ($a == "" or $a == "\($id)-\($v).wisp")))' \
+                "$src/$id.build.json" > /dev/null; then
+              why="\`$id.build.json\` names files that aren't $id's own"
+              return 1
+            fi
+            for file in $(jq -r '.record // empty, .archive // empty' "$src/$id.build.json"); do
+              if [ ! -f "$src/$file" ]; then
+                why="\`$file\`, which \`$id.build.json\` names, is missing"
+                return 1
+              fi
+            done
+            file=$(jq -r '.record // empty' "$src/$id.build.json")
+            if [ -n "$file" ] && ! jq -e --arg id "$id" --arg file "$file" \
+                '.id == $id and "\(.id)-\(.version).json" == $file' "$src/$file" > /dev/null; then
+              why="\`$file\` is a record for another plugin or version"
+              return 1
+            fi
+            cp "$src/$id.build.json" "$dst/"
+            for file in $(jq -r '.record // empty, .archive // empty' "$src/$id.build.json"); do
+              cp "$src/$file" "$dst/"
+            done
+          }
+          mapfile -t ids < <(jq -r '.entries[] | select(.change != "deleted") | .id' "$tools/check.json")
+          for id in "${ids[@]}"; do
+            if jq -e --arg id "$id" 'any(. == $id)' <<<"$BUILD" > /dev/null; then
+              # An entry meant to build without a build to use counts as
+              # a failed build: the report says why and labels it.
+              if ! take "$id" "$built"; then
+                failed=1
+                echo "::error::build-$id: $why."
+                jq -n --arg why "No build of \`$id\` can be used, so it counts as failed: $why." \
+                  '{ok: false, errors: [$why]}' > "$built/$id.build.json"
+              fi
+            fi
+          done
+          # Review after collecting every pair, regardless of build order.
+          for id in "${ids[@]}"; do
+            if ! wisp-plugin index report --index . --id "$id" --built "$built" \
+                --published "$tools/records" --check "$tools/check.json" --out out; then
+              failed=1
+            fi
+            if [ -s "out/$id.report.md" ]; then
+              cat "out/$id.report.md" >> out/report.md
+              cat "out/$id.labels.txt" >> out/labels.txt
+            else
+              echo "Could not verify the build of \`$id\`." >> out/report.md
+            fi
+          done
+          if ! wisp-plugin index assemble --index . --records "$tools/records" --new "$built" \
+              --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/{tag}" \
+              --wisp wisp-kit.json --out "$RUNNER_TEMP/site" 2> "$RUNNER_TEMP/compatibility"; then
+            failed=1
+          fi
+          cat "$RUNNER_TEMP/compatibility"
+          if grep -v 'this Wisp offers' "$RUNNER_TEMP/compatibility" > "$RUNNER_TEMP/problems"; then
+            printf '\n### Store compatibility\n\n' >> out/report.md
+            sed 's/^/- /' "$RUNNER_TEMP/problems" >> out/report.md
+          fi
+          sort -u -o out/labels.txt out/labels.txt
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+
+      # report.yml reads only these: the comment, the labels and the
+      # pull request they belong to.
+      - name: Keep the report for report.yml
+        if: always()
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p report
+          echo "$NUMBER" > report/number.txt
+          echo "$HEAD" > report/head.txt
+          cp out/report.md out/labels.txt report/ 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: report
+          path: report/
+          retention-days: 14
+
+      - name: Fail when the check or a build failed
+        if: >-
+          needs.check.outputs.check == 'failure' || needs.build.result == 'failure'
+          || steps.report.outputs.failed == '1'
+        run: |
+          echo "::error::The check or a build failed: the comment on the pull request says why."
+          exit 1

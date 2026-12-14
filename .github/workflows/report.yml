@@ -1,0 +1,98 @@
+# Posts the report pr.yml wrote as the pull request's comment and sets its
+# labels. It runs after pr.yml with a token that can write to pull
+# requests, so it checks nothing out and runs no plugin code: it reads the
+# artifact as data, checks the pull request it names, and allows only the
+# labels `index report` gives.
+#
+# A pull request runs its own copy of pr.yml, so the report is only as
+# good as that copy. This workflow always runs from the default branch, so
+# it lists the pull request's files itself: when any is outside
+# `plugins/`, it ignores the report and its labels, sets `touches-ci` and
+# posts a fixed warning instead.
+name: Report
+on:
+  workflow_run:
+    workflows: [Check]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  comment:
+    if: github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report
+          path: report
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post the report and set the labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          number=$(head -n 1 report/number.txt)
+          case "$number" in
+            '' | *[!0-9]*) echo "::error::number.txt doesn't hold a pull request number"; exit 1 ;;
+          esac
+          pulls="repos/$GITHUB_REPOSITORY/pulls/$number"
+          # The artifact must belong to that pull request's current head.
+          gh api "$pulls" > "$RUNNER_TEMP/pull.json"
+          if [ "$(jq -r .head.sha "$RUNNER_TEMP/pull.json")" != "$RUN_HEAD" ]; then
+            echo "The pull request moved on since this check ran; its newer check reports."
+            exit 0
+          fi
+          # Every file the pull request changes, and the old name of each
+          # renamed one, must be under plugins/. The list must hold all of
+          # them: the API stops at 3000.
+          gh api --paginate "$pulls/files?per_page=100" > "$RUNNER_TEMP/pages.json"
+          jq -s 'add // []' "$RUNNER_TEMP/pages.json" > "$RUNNER_TEMP/files.json"
+          changed=$(jq .changed_files "$RUNNER_TEMP/pull.json")
+          listed=$(jq length "$RUNNER_TEMP/files.json")
+          outside=$(jq '[.[] | .filename, (.previous_filename // empty)
+            | select(startswith("plugins/") | not)] | length' "$RUNNER_TEMP/files.json")
+          # The files listed are those of the head checked above.
+          if [ "$(gh api "$pulls" --jq .head.sha)" != "$RUN_HEAD" ]; then
+            echo "The pull request moved on since this check ran; its newer check reports."
+            exit 0
+          fi
+          if [ "$outside" != 0 ] || [ "$listed" != "$changed" ]; then
+            echo "::warning::Pull request $number changes files outside plugins/, so its report isn't posted."
+            cat > "$RUNNER_TEMP/warning.md" <<'EOF'
+          ## This pull request changes files outside `plugins/`
+
+          Check ran this pull request's own copy of its workflows, so its report and labels can't be trusted, and none are posted.
+
+          A maintainer must review every change by hand, the workflows and the `wisp` pin included, and check and build the entries it changes as Check would.
+          EOF
+            gh pr comment "$number" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/warning.md" \
+              --edit-last --create-if-none
+            echo touches-ci > "$RUNNER_TEMP/labels.txt"
+          else
+            if [ -s report/report.md ]; then
+              gh pr comment "$number" --repo "$GITHUB_REPOSITORY" --body-file report/report.md \
+                --edit-last --create-if-none
+            fi
+            # Only this workflow gives `touches-ci`.
+            grep -vxF touches-ci report/labels.txt > "$RUNNER_TEMP/labels.txt" || true
+          fi
+          managed="new-plugin update code pack capabilities-added build-failed owner-check-failed reserved-id touches-ci"
+          current=$(jq -r '.labels[].name' "$RUNNER_TEMP/pull.json")
+          args=()
+          for label in $managed; do
+            if grep -qxF "$label" "$RUNNER_TEMP/labels.txt"; then
+              args+=(--add-label "$label")
+            elif printf '%s\n' "$current" | grep -qxF "$label"; then
+              args+=(--remove-label "$label")
+            fi
+          done
+          if [ "${#args[@]}" -gt 0 ]; then
+            gh pr edit "$number" --repo "$GITHUB_REPOSITORY" "${args[@]}"
+          fi

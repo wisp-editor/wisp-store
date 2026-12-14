@@ -1,0 +1,4 @@
+repository = "https://github.com/wisp-editor/wisp-plugins"
+commit = "9060fb96e4a8a0e2e7c4b5fbdb40459abc77e318"
+path = "plugins/frameworks/svelte"
+owners = ["nntndfrk"]

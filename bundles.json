@@ -1,0 +1,201 @@
+[
+  {
+    "id": "mixed",
+    "name": "Mixed JavaScript and TypeScript",
+    "primary": null,
+    "members": [
+      "js-project",
+      "js-packages",
+      "js-runtime",
+      "js-browser",
+      "angular",
+      "next",
+      "eslint",
+      "prettier",
+      "jest",
+      "vitest"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-runtime": "Needed for runtime debugging. Install the runtime adapter separately.",
+      "js-browser": "Needed for browser debugging. Install the browser adapter separately.",
+      "eslint": "Recommended linter",
+      "prettier": "Recommended formatter"
+    }
+  },
+  {
+    "id": "tools",
+    "name": "Formatters and linters",
+    "primary": null,
+    "members": [
+      "eslint",
+      "prettier",
+      "biome",
+      "oxlint",
+      "oxfmt"
+    ],
+    "notes": {
+      "eslint": "Recommended linter",
+      "prettier": "Recommended formatter",
+      "biome": "Optional formatter and linter",
+      "oxlint": "Optional linter",
+      "oxfmt": "Optional formatter"
+    }
+  },
+  {
+    "id": "runtime",
+    "name": "JavaScript runtime",
+    "primary": null,
+    "members": [
+      "js-project",
+      "js-packages",
+      "js-runtime",
+      "js-browser"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-runtime": "Needed for runtime debugging. Install the runtime adapter separately.",
+      "js-browser": "Needed for browser debugging. Install the browser adapter separately."
+    }
+  },
+  {
+    "id": "angular",
+    "name": "Angular",
+    "primary": "angular",
+    "members": [
+      "js-project",
+      "js-browser",
+      "angular",
+      "analog",
+      "prettier"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-browser": "Needed for browser debugging. Install the browser adapter separately.",
+      "prettier": "Recommended formatter"
+    }
+  },
+  {
+    "id": "react",
+    "name": "React",
+    "primary": "react",
+    "members": [
+      "js-project",
+      "js-browser",
+      "react",
+      "next",
+      "react-router",
+      "tanstack-start"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-browser": "Needed for browser debugging. Install the browser adapter separately."
+    }
+  },
+  {
+    "id": "vue",
+    "name": "Vue",
+    "primary": "vue",
+    "members": [
+      "js-project",
+      "js-browser",
+      "vue",
+      "vue-project",
+      "nuxt"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-browser": "Needed for browser debugging. Install the browser adapter separately."
+    }
+  },
+  {
+    "id": "svelte",
+    "name": "Svelte",
+    "primary": "svelte",
+    "members": [
+      "js-project",
+      "js-browser",
+      "svelte-language",
+      "svelte",
+      "sveltekit"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-browser": "Needed for browser debugging. Install the browser adapter separately."
+    }
+  },
+  {
+    "id": "qwik",
+    "name": "Qwik",
+    "primary": "qwik",
+    "members": [
+      "js-project",
+      "js-browser",
+      "qwik",
+      "qwik-city"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-browser": "Needed for browser debugging. Install the browser adapter separately."
+    }
+  },
+  {
+    "id": "astro",
+    "name": "Astro",
+    "primary": "astro",
+    "members": [
+      "js-project",
+      "js-browser",
+      "astro-language",
+      "astro"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-browser": "Needed for browser debugging. Install the browser adapter separately."
+    }
+  },
+  {
+    "id": "solid",
+    "name": "SolidJS",
+    "primary": "solid",
+    "members": [
+      "js-project",
+      "js-browser",
+      "solid",
+      "solidstart"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-browser": "Needed for browser debugging. Install the browser adapter separately."
+    }
+  },
+  {
+    "id": "unit-tests",
+    "name": "Unit tests",
+    "primary": null,
+    "members": [
+      "js-project",
+      "js-runtime",
+      "jest",
+      "vitest",
+      "mocha",
+      "node-test",
+      "bun-test",
+      "deno-test"
+    ],
+    "notes": {
+      "js-project": "Project discovery for framework and package commands.",
+      "js-runtime": "Needed for runtime debugging. Install the runtime adapter separately."
+    }
+  },
+  {
+    "id": "browser-tests",
+    "name": "Browser tests",
+    "primary": null,
+    "members": [
+      "playwright",
+      "cypress"
+    ],
+    "notes": {}
+  }
+]

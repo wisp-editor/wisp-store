@@ -1,0 +1,4 @@
+repository = "https://github.com/wisp-editor/wisp-plugins"
+commit = "7736cc019dd83aca9a61346b45a6bad21c32fb7e"
+path = "plugins/night-owl"
+owners = ["nntndfrk"]

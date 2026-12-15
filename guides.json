@@ -31,6 +31,14 @@
       "changelog": "First Store release. Run an existing debugpy launch configuration in a local disposable container."
     }
   ],
+  "dracula": [
+    {
+      "version": "0.1.0",
+      "documentation": "Open the color theme picker in the status bar and choose Dracula Theme.",
+      "tools": null,
+      "changelog": "First Store release. Dracula and Dracula Soft for the editor and workbench."
+    }
+  ],
   "eslint": [
     {
       "version": "0.1.0",
@@ -263,6 +271,22 @@
       "changelog": "First Store release. LuaLS for Lua files, with .rockspec and .luacheckrc as Lua."
     }
   ],
+  "night-owl": [
+    {
+      "version": "0.1.0",
+      "documentation": "Open the color theme picker in the status bar and choose Night Owl.",
+      "tools": null,
+      "changelog": "First Store release. Night Owl and Light Owl, each with a No Italics variant."
+    }
+  ],
+  "one-dark-pro": [
+    {
+      "version": "0.1.0",
+      "documentation": "Open the color theme picker in the status bar and choose One Dark Pro.",
+      "tools": null,
+      "changelog": "First Store release. One Dark Pro with Flat, Darker, Mix and Night Flat variants."
+    }
+  ],
   "oxfmt": [
     {
       "version": "0.1.0",
@@ -279,12 +303,28 @@
       "changelog": "First Store release. Run Oxlint alongside the language server in configured projects."
     }
   ],
+  "palenight": [
+    {
+      "version": "0.1.0",
+      "documentation": "Open the color theme picker in the status bar and choose Palenight Theme.",
+      "tools": null,
+      "changelog": "First Store release. Palenight with Italic, Operator and Mild Contrast variants."
+    }
+  ],
   "prettier": [
     {
       "version": "0.1.1",
       "documentation": "Install this pack and approve its local formatter. Each package needs a package.json and its own node_modules/.bin/prettier. Wisp starts it in that package with the real file path and sends the unsaved text over stdin. This lets Prettier find package settings and ignore files. Wisp never installs dependencies or falls back to another package.",
       "tools": null,
       "changelog": "First Store release. Format with the Prettier installed in the file's package."
+    }
+  ],
+  "rainbow-brackets": [
+    {
+      "version": "0.1.0",
+      "documentation": "Enable the pack to color matching pairs of (), [] and {} in open editors. The six colors repeat by nesting depth. A closing bracket that doesn't match the innermost open bracket is red. Disable the pack to restore the theme's punctuation colors.",
+      "tools": null,
+      "changelog": "First Store release. Color matching parentheses, square brackets and braces by nesting depth. Unexpected closing brackets appear in red."
     }
   ],
   "svelte-language": [

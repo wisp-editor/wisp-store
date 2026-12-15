@@ -1,5 +1,5 @@
 {
-  "commit": "4ac71687d557dd83e658cfaa107cf3157d560255",
+  "commit": "25d9a33de350e97c8f88b2f8e0c5b5f82176b76a",
   "toolchain": "1.100.0",
   "tree_sitter": "0.27.2",
   "packs": [
@@ -13,5 +13,5 @@
     "wisp-debug-adapters",
     "wisp-language-servers"
   ],
-  "sha256": "d7c5fd8ab2cc7a32c334b72307dd2a7c74c32200d1a367ef4d63ceb4709ccd93"
+  "sha256": "8a81a47e9fa4a7cae430959030efdeec235d3042df17e3b7bf7ccec319ce66b3"
 }
